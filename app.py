@@ -26,6 +26,7 @@ from datetime import datetime, timedelta, timezone
 from pymongo import ReturnDocument
 import uuid
 import os
+import secrets
 
 app = Flask(__name__)
 app.secret_key = os.environ.get(
@@ -184,6 +185,11 @@ def ayuda():
     return render_template("ayuda.html", fecha=datetime.now().strftime("%d/%m/%Y"))
 
 
+@app.route("/offline")
+def offline():
+    return render_template("offline.html")
+
+
 # ======================
 # Autenticación
 # ======================
@@ -285,6 +291,189 @@ def eliminar(id):
     peliculas.delete_one({"_id": pelicula["_id"]})
     flash("Película eliminada", "info")
     return redirect(url_for("inicio"))
+
+
+@app.route("/tablero")
+@login_required
+@admin_required
+def tablero():
+    total_pedidos = pedidos.count_documents({})
+    activos = pedidos.count_documents({"estado_pase": "ACTIVO"})
+    utilizados = pedidos.count_documents({"estado_pase": "UTILIZADO"})
+    vencidos_cancelados = pedidos.count_documents(
+        {"estado_pase": {"$in": ["VENCIDO", "CANCELADO"]}}
+    )
+
+    pipeline_mas_solicitada = [
+        {"$unwind": "$items"},
+        {"$group": {"_id": "$items.nombre", "total": {"$sum": 1}}},
+        {"$sort": {"total": -1}},
+        {"$limit": 1},
+    ]
+    top_pelicula = list(pedidos.aggregate(pipeline_mas_solicitada))
+    mas_solicitada = top_pelicula[0] if top_pelicula else None
+
+    ultimas_validaciones = list(
+        pedidos.find({"utilizado_en": {"$ne": None}}).sort("utilizado_en", -1).limit(10)
+    )
+
+    return render_template(
+        "tablero.html",
+        total_pedidos=total_pedidos,
+        activos=activos,
+        utilizados=utilizados,
+        vencidos_cancelados=vencidos_cancelados,
+        mas_solicitada=mas_solicitada,
+        ultimas_validaciones=ultimas_validaciones,
+    )
+
+
+@app.route("/api/validar", methods=["POST"])
+@login_required
+@admin_required
+def api_validar():
+    data = request.get_json(silent=True) or {}
+    codigo = str(data.get("token") or data.get("folio") or "").strip()
+    if "/pase/" in codigo:
+        codigo = codigo.split("/pase/")[-1].strip()
+
+    if not codigo:
+        return jsonify({"ok": False, "motivo": "PASE NO ENCONTRADO"}), 404
+
+    pedido = pedidos.find_one({"token_qr": codigo})
+    if not pedido:
+        pedido = pedidos.find_one({"folio_publico": codigo.upper()})
+
+    if not pedido:
+        return jsonify({"ok": False, "motivo": "PASE NO ENCONTRADO"}), 404
+
+    ahora = ahora_utc()
+    estado_actual = pedido.get("estado_pase")
+
+    if estado_actual == "UTILIZADO":
+        return (
+            jsonify(
+                {
+                    "ok": False,
+                    "motivo": "YA UTILIZADO",
+                    "folio": pedido.get("folio_publico"),
+                }
+            ),
+            409,
+        )
+
+    if estado_actual == "CANCELADO":
+        return (
+            jsonify(
+                {
+                    "ok": False,
+                    "motivo": "CANCELADO",
+                    "folio": pedido.get("folio_publico"),
+                }
+            ),
+            400,
+        )
+
+    vence_en = pedido.get("vence_en")
+    if vence_en and vence_en.tzinfo is None:
+        vence_en = vence_en.replace(tzinfo=timezone.utc)
+
+    if estado_actual == "VENCIDO" or (vence_en and vence_en < ahora):
+        pedidos.update_one({"_id": pedido["_id"]}, {"$set": {"estado_pase": "VENCIDO"}})
+        return (
+            jsonify(
+                {"ok": False, "motivo": "VENCIDO", "folio": pedido.get("folio_publico")}
+            ),
+            400,
+        )
+
+    if estado_actual == "ACTIVO":
+        r = pedidos.update_one(
+            {"_id": pedido["_id"], "estado_pase": "ACTIVO"},
+            {
+                "$set": {
+                    "estado_pase": "UTILIZADO",
+                    "utilizado_en": ahora,
+                    "validado_por": current_user.email,
+                }
+            },
+        )
+        if r.modified_count == 0:
+            return (
+                jsonify(
+                    {
+                        "ok": False,
+                        "motivo": "YA UTILIZADO",
+                        "folio": pedido.get("folio_publico"),
+                    }
+                ),
+                409,
+            )
+
+        return (
+            jsonify(
+                {
+                    "ok": True,
+                    "motivo": "ACEPTADO",
+                    "folio": pedido.get("folio_publico"),
+                    "estado_pase": "UTILIZADO",
+                }
+            ),
+            200,
+        )
+
+    return jsonify({"ok": False, "motivo": "ESTADO DESCONOCIDO"}), 400
+
+
+@app.route("/api/peliculas/<id>", methods=["GET", "PUT", "DELETE"])
+def api_pelicula_detalle(id):
+    try:
+        oid = ObjectId(id)
+    except Exception:
+        return jsonify({"error": "ID inválido"}), 400
+
+    p = peliculas.find_one({"_id": oid})
+    if not p:
+        return jsonify({"error": "No encontrada"}), 404
+
+    if request.method == "GET":
+        return jsonify(
+            {
+                "id": str(p["_id"]),
+                "nombre": p.get("nombre"),
+                "genero": p.get("genero"),
+                "estado": p.get("estado"),
+                "precio": p.get("precio"),
+            }
+        )
+
+    if request.method == "PUT":
+        datos = request.get_json(silent=True) or {}
+        actualizacion = {}
+        if "nombre" in datos:
+            actualizacion["nombre"] = datos["nombre"]
+        if "categoria" in datos:
+            actualizacion["genero"] = datos["categoria"]
+        elif "genero" in datos:
+            actualizacion["genero"] = datos["genero"]
+        if "estado" in datos and datos["estado"] in [
+            "Disponible",
+            "Reservado",
+            "Alquilada",
+        ]:
+            actualizacion["estado"] = datos["estado"]
+        if "precio" in datos:
+            actualizacion["precio"] = float(datos["precio"])
+
+        if actualizacion:
+            peliculas.update_one({"_id": oid}, {"$set": actualizacion})
+        actualizada = peliculas.find_one({"_id": oid})
+        return jsonify(
+            {"id": str(actualizada["_id"]), "nombre": actualizada.get("nombre")}
+        )
+
+    peliculas.delete_one({"_id": oid})
+    return jsonify({"eliminado": True, "id": id})
 
 
 # ======================
@@ -471,6 +660,10 @@ def checkout():
         flash("Tus reservas vencieron, vuelve a agregarlas", "warning")
         return redirect(url_for("carrito"))
 
+    folio = "CIN-" + secrets.token_hex(3).upper()
+    token = secrets.token_hex(16)
+    ahora = datetime.utcnow()
+
     pedido = {
         "usuario_id": current_user.id,
         "usuario_nombre": current_user.nombre,
@@ -480,12 +673,21 @@ def checkout():
         "items": items_pedido,
         "total": total,
         "estado": "Completado",
-        "fecha": datetime.utcnow(),
+        "fecha": ahora,
+        # Ticket / pase digital
+        "folio_publico": folio,
+        "token_qr": token,
+        "estado_pase": "ACTIVO",
+        "creado_en": ahora,
+        "vence_en": ahora + timedelta(hours=48),
+        "utilizado_en": None,
+        "validado_por": None,
     }
     pedidos.insert_one(pedido)
     session.pop("carrito", None)
-    flash(f"¡Pago realizado con éxito! Se enviará al correo {email_cliente}", "success")
-    return redirect(url_for("mis_pedidos"))
+
+    flash("¡Pago realizado! Aquí está tu pase digital.", "success")
+    return redirect(url_for("ver_pase", token=token))
 
 
 @app.route("/mis-pedidos")
@@ -496,6 +698,103 @@ def mis_pedidos():
     except Exception:
         lista = []
     return render_template("pedidos.html", pedidos=lista)
+
+
+@app.route("/pase/<token>")
+def ver_pase(token):
+    pedido = pedidos.find_one({"token_qr": token})
+    if not pedido:
+        abort(404, description="Pase no encontrado")
+
+    if pedido.get("estado_pase") == "ACTIVO" and pedido.get("vence_en"):
+        if pedido["vence_en"] < datetime.utcnow():
+            pedidos.update_one(
+                {"_id": pedido["_id"]},
+                {"$set": {"estado_pase": "VENCIDO"}},
+            )
+            pedido["estado_pase"] = "VENCIDO"
+
+    return render_template("pase.html", pedido=pedido)
+
+
+@app.route("/validar", methods=["GET", "POST"])
+@login_required
+@admin_required
+def validar():
+    resultado = None
+    if request.method == "POST":
+        token = request.form.get("token", "").strip()
+        if "/pase/" in token:
+            token = token.split("/pase/")[-1].strip()
+
+        pedido = pedidos.find_one({"token_qr": token})
+        if not pedido:
+            pedido = pedidos.find_one({"folio_publico": token})
+
+        if not pedido:
+            resultado = {"ok": False, "motivo": "PASE NO ENCONTRADO", "color": "danger"}
+        elif pedido.get("estado_pase") == "UTILIZADO":
+            resultado = {
+                "ok": False,
+                "motivo": "YA UTILIZADO",
+                "color": "danger",
+                "pedido": pedido,
+            }
+        elif pedido.get("estado_pase") == "CANCELADO":
+            resultado = {
+                "ok": False,
+                "motivo": "CANCELADO",
+                "color": "danger",
+                "pedido": pedido,
+            }
+        elif pedido.get("estado_pase") == "VENCIDO" or (
+            pedido.get("vence_en") and pedido["vence_en"] < datetime.utcnow()
+        ):
+            pedidos.update_one(
+                {"_id": pedido["_id"]}, {"$set": {"estado_pase": "VENCIDO"}}
+            )
+            pedido["estado_pase"] = "VENCIDO"
+            resultado = {
+                "ok": False,
+                "motivo": "VENCIDO",
+                "color": "warning",
+                "pedido": pedido,
+            }
+        elif pedido.get("estado_pase") == "ACTIVO":
+            r = pedidos.update_one(
+                {"_id": pedido["_id"], "estado_pase": "ACTIVO"},
+                {
+                    "$set": {
+                        "estado_pase": "UTILIZADO",
+                        "utilizado_en": datetime.utcnow(),
+                        "validado_por": current_user.email,
+                    }
+                },
+            )
+            if r.modified_count == 0:
+                resultado = {
+                    "ok": False,
+                    "motivo": "YA UTILIZADO",
+                    "color": "danger",
+                    "pedido": pedido,
+                }
+            else:
+                pedido = pedidos.find_one({"_id": pedido["_id"]})
+                resultado = {
+                    "ok": True,
+                    "motivo": "ACEPTADO",
+                    "color": "success",
+                    "pedido": pedido,
+                }
+        else:
+            resultado = {
+                "ok": False,
+                "motivo": "ESTADO DESCONOCIDO",
+                "color": "secondary",
+                "pedido": pedido,
+            }
+
+    return render_template("validar.html", resultado=resultado)
 
 
 # ======================
@@ -532,25 +831,6 @@ def api_peliculas():
     }
     res = peliculas.insert_one(nuevo)
     return jsonify({"id": str(res.inserted_id), "nombre": nuevo["nombre"]}), 201
-
-
-@app.route("/api/peliculas/<id>", methods=["GET", "PUT", "DELETE"])
-def api_pelicula_detalle(id):
-    from bson import ObjectId
-
-    oid = ObjectId(id)
-    if request.method == "GET":
-        p = peliculas.find_one({"_id": oid})
-        return jsonify({"id": str(p["_id"]), "nombre": p["nombre"]})
-    if request.method == "PUT":
-        datos = request.get_json()
-        if "categoria" in datos:
-            datos["genero"] = datos.pop("categoria")
-        peliculas.update_one({"_id": oid}, {"$set": datos})
-        return jsonify({"ok": True})
-    if request.method == "DELETE":
-        peliculas.delete_one({"_id": oid})
-        return jsonify({"ok": True, "borrado": id})
 
 
 # ======================

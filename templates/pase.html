@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% block title %}Pase {{ pedido.folio_publico }} · CineRenta{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center">
+  <div class="col-md-6">
+    <div class="card bg-black border border-danger shadow-lg">
+      <div class="card-body text-center p-4">
+
+        <h4 class="text-danger fw-bold mb-1">CineRenta</h4>
+        <p class="text-secondary small mb-3">Pase digital de alquiler</p>
+
+        <p class="text-secondary mb-0">Folio</p>
+        <h2 class="text-white fw-bold">{{ pedido.folio_publico }}</h2>
+
+        {% set ep = pedido.estado_pase or 'ACTIVO' %}
+        {% if ep == 'ACTIVO' %}
+          <span class="badge bg-success fs-6 mb-3">ACTIVO</span>
+        {% elif ep == 'UTILIZADO' %}
+          <span class="badge bg-primary fs-6 mb-3">UTILIZADO</span>
+        {% elif ep == 'VENCIDO' %}
+          <span class="badge bg-warning text-dark fs-6 mb-3">VENCIDO</span>
+        {% else %}
+          <span class="badge bg-secondary fs-6 mb-3">{{ ep }}</span>
+        {% endif %}
+
+        <p class="text-white mb-1"><strong>{{ pedido.cliente_nombre }}</strong></p>
+        <p class="text-secondary small">{{ pedido.cliente_email }}</p>
+
+        <hr class="border-secondary">
+
+        <ul class="list-unstyled text-start text-white small px-2">
+          {% for item in pedido['items'] %}
+          <li class="mb-1">🎬 {{ item.nombre }} — ${{ "%.2f"|format(item.precio) }}</li>
+          {% endfor %}
+        </ul>
+
+        <p class="text-danger fw-bold fs-4 mt-2">
+          Total: ${{ "%.2f"|format(pedido.total) }}
+        </p>
+
+        <img class="bg-white p-2 rounded my-3"
+             src="https://api.qrserver.com/v1/create-qr-code/?size=220x220&data={{ request.url_root }}pase/{{ pedido.token_qr }}"
+             alt="QR del pase {{ pedido.folio_publico }}">
+
+        <p class="text-secondary small mb-1">
+          Presenta este código para validar tu alquiler.
+        </p>
+        {% if pedido.vence_en %}
+        <p class="text-secondary small">
+          Válido hasta: {{ pedido.vence_en.strftime('%d/%m/%Y %H:%M') }} UTC
+        </p>
+        {% endif %}
+
+        <button type="button" class="btn btn-outline-light btn-sm mt-2" onclick="compartirPase()">
+          Compartir pase
+        </button>
+      </div>
+    </div>
+
+    <div class="text-center mt-3">
+      <a href="{{ url_for('mis_pedidos') }}" class="btn btn-cine">Ver mis pedidos</a>
+      <a href="{{ url_for('inicio') }}" class="btn btn-outline-light">Catálogo</a>
+    </div>
+  </div>
+</div>
+
+<script>
+function compartirPase() {
+  const url = window.location.href;
+  if (navigator.share) {
+    navigator.share({
+      title: 'Pase CineRenta {{ pedido.folio_publico }}',
+      text: 'Mi pase de alquiler CineRenta',
+      url: url
+    });
+  } else {
+    navigator.clipboard.writeText(url);
+    alert('Enlace del pase copiado');
+  }
+}
+</script>
+{% endblock %}

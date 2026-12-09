@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+
+{% block title %}Tablero Administrativo - CineRenta{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center mb-4">
+  <h1 class="h3 mb-2 mb-md-0">Tablero Administrativo</h1>
+  <a href="{{ url_for('validar') }}" class="btn btn-danger btn-sm">Ir a Validar pase</a>
+</div>
+
+<div class="row g-3 mb-4">
+  <div class="col-6 col-md-3">
+    <div class="card bg-black border-secondary text-light h-100">
+      <div class="card-body">
+        <div class="text-secondary small">Total de pedidos</div>
+        <div class="fs-3 fw-bold">{{ total_pedidos }}</div>
+      </div>
+    </div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="card bg-black border-success text-light h-100">
+      <div class="card-body">
+        <div class="text-secondary small">Activos</div>
+        <div class="fs-3 fw-bold text-success">{{ activos }}</div>
+      </div>
+    </div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="card bg-black border-info text-light h-100">
+      <div class="card-body">
+        <div class="text-secondary small">Utilizados</div>
+        <div class="fs-3 fw-bold text-info">{{ utilizados }}</div>
+      </div>
+    </div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="card bg-black border-warning text-light h-100">
+      <div class="card-body">
+        <div class="text-secondary small">Vencidos o cancelados</div>
+        <div class="fs-3 fw-bold text-warning">{{ vencidos_cancelados }}</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="card bg-black border-secondary text-light mb-4">
+  <div class="card-body">
+    <span class="text-secondary">Película más solicitada:</span>
+    {% if mas_solicitada %}
+      <strong class="ms-1">{{ mas_solicitada._id }}</strong>
+      <span class="badge bg-danger ms-1">{{ mas_solicitada.total }}</span>
+    {% else %}
+      <span class="ms-1 text-secondary">Sin datos</span>
+    {% endif %}
+  </div>
+</div>
+
+<h2 class="h5 mb-3">Últimas validaciones</h2>
+<div class="table-responsive">
+  <table class="table table-dark table-striped table-bordered border-secondary align-middle">
+    <thead>
+      <tr>
+        <th>Folio</th>
+        <th>Validado por</th>
+        <th>Utilizado en (UTC)</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for p in ultimas_validaciones %}
+        <tr>
+          <td>{{ p.folio_publico }}</td>
+          <td>{{ p.validado_por or "-" }}</td>
+          <td>{{ p.utilizado_en }}</td>
+        </tr>
+      {% else %}
+        <tr>
+          <td colspan="3" class="text-center text-secondary">Aún no hay pases validados.</td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}
