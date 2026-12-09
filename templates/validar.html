@@ -1,0 +1,106 @@
+{% extends "base.html" %}
+{% block title %}Validar pase · CineRenta{% endblock %}
+
+{% block content %}
+<h2 class="fw-bold mb-4">Validar pase QR</h2>
+
+<div class="card bg-black border-secondary text-light mb-4">
+  <div class="card-body">
+    <h3 class="h6 mb-3">Escanear con cámara</h3>
+    <div class="d-flex flex-wrap gap-2 mb-3">
+      <button type="button" id="btn-iniciar-camara" class="btn btn-outline-light btn-sm">Abrir cámara</button>
+      <button type="button" id="btn-detener-camara" class="btn btn-outline-secondary btn-sm" disabled>Detener cámara</button>
+    </div>
+    <div id="lector-qr" style="max-width: 360px;"></div>
+    <div id="estado-camara" class="form-text text-secondary mt-2">
+      Si la cámara no está disponible o se deniega el permiso, usa el campo manual de abajo.
+    </div>
+  </div>
+</div>
+
+<form method="post" id="form-validar" class="row g-3 mb-4">
+  <div class="col-md-8">
+    <label for="input-token" class="form-label">Token, folio o URL del pase</label>
+    <input type="text" id="input-token" name="token" class="form-control form-control-lg"
+           placeholder="CIN-A3F9 o pega el enlace /pase/..." required autofocus>
+  </div>
+  <div class="col-md-4 d-flex align-items-end">
+    <button type="submit" class="btn btn-cine btn-lg w-100">Validar</button>
+  </div>
+</form>
+
+{% if resultado %}
+<div class="alert alert-{{ resultado.color }} p-4">
+  <h3 class="mb-2">{{ resultado.motivo }}</h3>
+  {% if resultado.pedido %}
+  <p class="mb-1"><strong>Folio:</strong> {{ resultado.pedido.folio_publico }}</p>
+  <p class="mb-1"><strong>Cliente:</strong> {{ resultado.pedido.cliente_nombre }}</p>
+  <p class="mb-1"><strong>Estado:</strong> {{ resultado.pedido.estado_pase }}</p>
+  {% if resultado.pedido.utilizado_en %}
+  <p class="mb-0"><strong>Utilizado:</strong> {{ resultado.pedido.utilizado_en.strftime('%d/%m/%Y %H:%M') }} UTC</p>
+  {% endif %}
+  {% endif %}
+</div>
+{% endif %}
+
+<p class="text-secondary small">
+  Solo el administrador puede validar. El primer escaneo acepta; el segundo debe rechazarse.
+</p>
+
+<script src="https://unpkg.com/html5-qrcode"></script>
+<script>
+  const btnIniciar = document.getElementById("btn-iniciar-camara");
+  const btnDetener = document.getElementById("btn-detener-camara");
+  const estadoCamara = document.getElementById("estado-camara");
+  const inputToken = document.getElementById("input-token");
+  const formValidar = document.getElementById("form-validar");
+  let html5QrCode = null;
+  let enviando = false;
+
+  btnIniciar?.addEventListener("click", async () => {
+    if (!window.Html5Qrcode) {
+      estadoCamara.textContent = "No se pudo cargar el lector QR. Escribe o pega el código manualmente.";
+      return;
+    }
+    try {
+      enviando = false;
+      html5QrCode = html5QrCode || new Html5Qrcode("lector-qr");
+      await html5QrCode.start(
+        { facingMode: "environment" },
+        { fps: 10, qrbox: { width: 220, height: 220 } },
+        async (decodedText) => {
+          if (enviando) return;
+          enviando = true;
+          if (inputToken) {
+            inputToken.value = decodedText.trim();
+          }
+          estadoCamara.textContent = "Código leído, validando pase...";
+          try {
+            if (html5QrCode.isScanning) {
+              await html5QrCode.stop();
+            }
+          } catch (_) {}
+          btnIniciar.disabled = false;
+          btnDetener.disabled = true;
+          formValidar?.submit();
+        },
+        () => {}
+      );
+      btnIniciar.disabled = true;
+      btnDetener.disabled = false;
+      estadoCamara.textContent = "Apunta la cámara hacia el código QR del pase.";
+    } catch (err) {
+      estadoCamara.textContent = "No se pudo acceder a la cámara. Escribe o pega el token o folio manualmente.";
+    }
+  });
+
+  btnDetener?.addEventListener("click", async () => {
+    if (html5QrCode && html5QrCode.isScanning) {
+      await html5QrCode.stop();
+    }
+    btnIniciar.disabled = false;
+    btnDetener.disabled = true;
+    estadoCamara.textContent = "Cámara detenida.";
+  });
+</script>
+{% endblock %}
